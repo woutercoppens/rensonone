@@ -1,0 +1,63 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "[Already_configured_account.]",
+      "no_available_installation": "There are no available Renson One installations to set up in Home Assistant."
+    },
+    "create_entry": {
+      "default": "Successfully authenticated with Renson One."
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to the Renson One cloud. Please try again.",
+      "invalid_auth": "Invalid client ID or client secret."
+    },
+    "step": {
+      "installation": {
+        "data": {
+          "installation_id": "Installation"
+        },
+        "description": "Please select the Renson One installation you wish to add to Home Assistant.",
+        "title": "Select the installation"
+      },
+      "reauth_confirm": {
+        "data": {
+          "client_id": "Client_ID",
+          "client_secret": "Client_secret"
+        },
+        "description": "Re-enter the Renson One client credentials. Leave the client secret empty to keep the stored one.",
+        "title": "Re-authenticate Renson One"
+      },
+      "reconfigure_confirm": {
+        "data": {
+          "client_id": "Client_ID",
+          "client_secret": "Client_secret"
+        },
+        "description": "Update the Renson One client credentials. Leave the client secret empty to keep the stored one.",
+        "title": "Reconfigure Renson One"
+      },
+      "user": {
+        "data": {
+          "client_id": "Client_ID",
+          "client_secret": "Client_secret"
+        },
+        "description": "Enter the Renson One client credentials.",
+        "title": "Set up Renson One"
+      }
+    },
+    "title": "Renson One"
+  },
+  "exceptions": {
+    "cannot_authenticate": {
+      "message": "Cannot authenticate: {error}"
+    },
+    "exception_occurred": {
+      "message": "Unexpected error: {error}"
+    },
+    "ssl_failed": {
+      "message": "SSL error: {error}"
+    },
+    "update_failed": {
+      "message": "Update failed: {error}"
+    }
+  }
+}
