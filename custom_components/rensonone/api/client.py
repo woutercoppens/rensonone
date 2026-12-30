@@ -57,7 +57,7 @@ class OpenMoticsConnectionTimeoutError(OpenMoticsConnectionError):
     """OpenMotics connection timeout exception."""
 
 
-class AuthenticationError(Exception):
+class AuthenticationError(OpenMoticsError):
     """Exception raised when the user credentials are not valid."""
 
 
@@ -69,7 +69,7 @@ class OpenMoticsCloud:
         token: str,
         *,
         request_timeout: int = 8,
-        session: aiohttp.ClientSession | None = None,
+        session: aiohttp.ClientSession,
         token_refresh_method: Callable[[], Awaitable[str]] | None = None,
         installation_id: int | None = None,
         base_url: str = CLOUD_API_URL,
@@ -79,7 +79,7 @@ class OpenMoticsCloud:
         Args:
             token: Authentication token.
             request_timeout: Max timeout (seconds) for API requests.
-            session: Optional, shared, aiohttp client session.
+            session: Shared, aiohttp client session.
             token_refresh_method: Async function to refresh the token.
             installation_id: Installation the session is scoped to.
             base_url: Cloud API base URL.
@@ -92,7 +92,18 @@ class OpenMoticsCloud:
         self.token_refresh_method = token_refresh_method
         self.base_url = base_url
         self._installation_id = installation_id
-        self.debug_enabled = _LOGGER.isEnabledFor(logging.DEBUG)
+
+    @property
+    def debug_enabled(self) -> bool:
+        """Return True when debug logging is enabled for this client."""
+        return _LOGGER.isEnabledFor(logging.DEBUG)
+
+    @staticmethod
+    def _value_payload(value: int | None) -> dict[str, Any]:
+        """Build a payload with a 0-100 clamped value, or empty when None."""
+        if value is None:
+            return {}
+        return {"value": max(0, min(value, 100))}
 
     # Read methods -------------------------------------------------------
 
@@ -225,12 +236,9 @@ class OpenMoticsCloud:
             Raw response from the API.
 
         """
-        payload: dict[str, Any] = {}
-        if value is not None:
-            payload = {"value": max(0, min(value, 100))}
         return await self._post(
             self._installation_path("outputs", output_id, "turn_on"),
-            payload,
+            self._value_payload(value),
         )
 
     async def turn_off_output(self, output_id: int | None = None) -> Any:
@@ -266,12 +274,9 @@ class OpenMoticsCloud:
             Raw response from the API.
 
         """
-        payload: dict[str, Any] = {}
-        if value is not None:
-            payload = {"value": max(0, min(value, 100))}
         return await self._post(
             self._installation_path("lights", light_id, "turn_on"),
-            payload,
+            self._value_payload(value),
         )
 
     async def turn_off_light(self, light_id: int | None = None) -> Any:
@@ -430,7 +435,10 @@ class OpenMoticsCloud:
         """
         return await self._post(
             self._installation_path(
-                "thermostats", "units", thermostatunit_id, "preset"
+                "thermostats",
+                "units",
+                thermostatunit_id,
+                "preset",
             ),
             {"preset": preset},
         )
@@ -525,36 +533,8 @@ class OpenMoticsCloud:
 
         url = self._get_url(path)
 
-        if self.session is None:
-            self.session = aiohttp.ClientSession()
-
         try:
-            if self.debug_enabled:
-                _LOGGER.debug("Making %s request to %s", method, url)
-
-            async with asyncio.timeout(self.request_timeout):
-                response = await self.session.request(
-                    method,
-                    url,
-                    json=json,
-                    params=params,
-                    headers=self._auth_headers(),
-                )
-
-            if self.debug_enabled:
-                _LOGGER.debug(
-                    "Received API response from url: %s, code: %s",
-                    url,
-                    response.status,
-                )
-
-            response.raise_for_status()
-
-            content_type = response.headers.get("Content-Type", "")
-            if "application/json" in content_type:
-                return await response.json()
-            return await response.text()
-
+            return await self._do_request(url, method, json, params)
         except TimeoutError as err:
             msg = "Timeout occurred while connecting to OpenMotics API."
             raise OpenMoticsConnectionTimeoutError(msg) from err
@@ -575,8 +555,45 @@ class OpenMoticsCloud:
             msg = "Error occurred while communicating with OpenMotics API."
             raise OpenMoticsConnectionError(msg) from err
         except Exception as err:
-            msg = f"Unexpected error occurred while communicating with OpenMotics API: {err}"
+            msg = (
+                "Unexpected error occurred while communicating "
+                f"with OpenMotics API: {err}"
+            )
             raise OpenMoticsError(msg) from err
+
+    async def _do_request(
+        self,
+        url: str,
+        method: str,
+        json: Any,
+        params: dict[str, Any] | None,
+    ) -> Any:
+        """Execute one HTTP request and parse its response body."""
+        if self.debug_enabled:
+            _LOGGER.debug("Making %s request to %s", method, url)
+
+        async with asyncio.timeout(self.request_timeout):
+            response = await self.session.request(
+                method,
+                url,
+                json=json,
+                params=params,
+                headers=self._auth_headers(),
+            )
+
+        if self.debug_enabled:
+            _LOGGER.debug(
+                "Received API response from url: %s, code: %s",
+                url,
+                response.status,
+            )
+
+        response.raise_for_status()
+
+        content_type = response.headers.get("Content-Type", "")
+        if "application/json" in content_type:
+            return await response.json()
+        return await response.text()
 
     def _get_url(self, path: str) -> str:
         """Construct the full URL for an API path.

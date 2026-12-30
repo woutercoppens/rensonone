@@ -51,12 +51,12 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up covers for OpenMotics Controller."""
-    entities = []
+    entities: list[CoverEntity] = []
 
     coordinator = entry.runtime_data.coordinator
 
     for index, om_cover in enumerate(coordinator.data["shutters"]):
-        if om_cover.name is None or not om_cover.name or om_cover.name == NOT_IN_USE:  # pyrefly: ignore
+        if om_cover.name is None or not om_cover.name or om_cover.name == NOT_IN_USE:
             continue
         entities.append(OpenMoticsShutter(coordinator, index, om_cover))
 
@@ -72,83 +72,74 @@ class OpenMoticsShutter(OpenMoticsEntity, CoverEntity):
 
     coordinator: OpenMoticsCloudDataUpdateCoordinator
 
+    # pyrefly: ignore[bad-override-mutable-attribute]  # HA _attr_* idiom
+    _attr_supported_features: CoverEntityFeature
+
     def __init__(
         self,
         coordinator: OpenMoticsCloudDataUpdateCoordinator,
         index: int,
-        device: dict[str, Any],
+        device: Any,
     ) -> None:
         """Initialize the shutter."""
         super().__init__(coordinator, index, device, "cover")
 
-        self._device = self.coordinator.data["shutters"][self.index]
-        self._state = None
+        self._attr_supported_features = (
+            CoverEntityFeature.OPEN | CoverEntityFeature.CLOSE | CoverEntityFeature.STOP
+        )
+        if "POSITION" in (device.capabilities or []):
+            self._attr_supported_features |= CoverEntityFeature.SET_POSITION
 
-        self._supported_features = CoverEntityFeature.OPEN
-        self._supported_features |= CoverEntityFeature.CLOSE
-        self._supported_features |= CoverEntityFeature.STOP
-
-        if "POSITION" in device.capabilities:  # pyrefly: ignore
-            self._supported_features |= CoverEntityFeature.SET_POSITION
-
-    @property
-    def supported_features(self) -> CoverEntityFeature:
-        """Flag supported features."""
-        return self._supported_features
+    def _state_from_device(self, device: Any) -> str | None:
+        """Map the device's raw state to a Home Assistant cover state."""
+        if device is None or device.status is None or not device.status.state:
+            return None
+        return VALUE_TO_STATE.get(device.status.state.upper())
 
     @property
     def is_opening(self) -> bool | None:
         """Return if the cover is opening or not."""
-        try:
-            self._device = self.coordinator.data["shutters"][self.index]
-            self._state = self._device.status.state.upper()
-            return VALUE_TO_STATE.get(self._state) == STATE_OPENING
-        except AttributeError, KeyError:
-            return STATE_UNKNOWN  # pyrefly: ignore
+        state = self._state_from_device(self._refresh_device("shutters"))
+        if state is None:
+            return None
+        return state == STATE_OPENING
 
     @property
     def is_closing(self) -> bool | None:
         """Return if the cover is closing or not."""
-        try:
-            self._device = self.coordinator.data["shutters"][self.index]
-            self._state = self._device.status.state.upper()
-            return VALUE_TO_STATE.get(self._state) == STATE_CLOSING
-        except AttributeError, KeyError:
-            return STATE_UNKNOWN  # pyrefly: ignore
+        state = self._state_from_device(self._refresh_device("shutters"))
+        if state is None:
+            return None
+        return state == STATE_CLOSING
 
     @property
     def is_closed(self) -> bool | None:
         """Return if the cover is closed."""
-        if self.current_cover_position is None:
-            return None  # pyrefly: ignore
-        return self.current_cover_position == 0
+        position = self.current_cover_position
+        if position is None:
+            return None
+        return position == 0
 
     @property
     def current_cover_position(self) -> int | None:
         """Return the current position of cover."""
         # for HA None is unknown, 0 is closed, 100 is fully open.
         # for OM 0 is open and 100 is closed
-        try:
-            self._device = self.coordinator.data["shutters"][self.index]
-            if self._supported_features & CoverEntityFeature.SET_POSITION:
-                if self._device.status.position is None:
-                    return None
-                return 100 - self._device.status.position
-
-            if VALUE_TO_STATE.get(self._state) == STATE_CLOSED:
-                return 0
-            if VALUE_TO_STATE.get(self._state) == STATE_OPEN:
-                return 100
-            if VALUE_TO_STATE.get(self._state) == STATE_PAUSED:
-                # status":{"state":"STOPPED","position":100,"locked":false,"last_change":1682703027.962422}
-                if self._device.status.position is None:
-                    return None
-                return 100 - self._device.status.position
-
-        except AttributeError, KeyError:
-            return STATE_UNKNOWN  # pyrefly: ignore
-
-        return STATE_UNKNOWN  # pyrefly: ignore
+        device = self._refresh_device("shutters")
+        if device is None or device.status is None:
+            return None
+        if self._attr_supported_features & CoverEntityFeature.SET_POSITION:
+            if device.status.position is None:
+                return None
+            return 100 - device.status.position
+        state = self._state_from_device(device)
+        if state == STATE_CLOSED:
+            return 0
+        if state == STATE_OPEN:
+            return 100
+        if state == STATE_PAUSED and device.status.position is not None:
+            return 100 - device.status.position
+        return None
 
     async def async_open_cover(self, **kwargs: Any) -> None:
         """Open the window cover."""
@@ -158,7 +149,7 @@ class OpenMoticsShutter(OpenMoticsEntity, CoverEntity):
         await self._update_state_from_result(result, state=STATE_OPENING)
 
     async def async_close_cover(self, **kwargs: Any) -> None:
-        """Open the window cover."""
+        """Close the window cover."""
         result = await self.coordinator.omclient.move_shutter_down(
             self.device_id,
         )
@@ -173,7 +164,7 @@ class OpenMoticsShutter(OpenMoticsEntity, CoverEntity):
 
     async def async_set_cover_position(self, **kwargs: Any) -> None:
         """Move the cover to a specific position."""
-        if not self._supported_features & CoverEntityFeature.SET_POSITION:
+        if not self._attr_supported_features & CoverEntityFeature.SET_POSITION:
             return
         position = 100 - kwargs[ATTR_POSITION]
         result = await self.coordinator.omclient.change_shutter_position(
@@ -189,13 +180,17 @@ class OpenMoticsShutter(OpenMoticsEntity, CoverEntity):
         state: str | None = None,
         position: int | None = None,
     ) -> None:
-        if isinstance(result, dict) and result.get("_error") is None:
-            if state is not None:
-                self._state = STATE_TO_VALUE.get(state)
-                self._device.status.state = self._state  # pyrefly: ignore
-            if position is not None:
-                self._device.status.position = position  # pyrefly: ignore
-            self.async_write_ha_state()
-        else:
+        if not self._result_ok(result):
             _LOGGER.debug("Invalid result, refreshing all")
             await self.coordinator.async_refresh()
+            return
+        device = self._refresh_device("shutters")
+        if device is None or device.status is None:
+            _LOGGER.debug("Invalid result, refreshing all")
+            await self.coordinator.async_refresh()
+            return
+        if state is not None:
+            device.status.state = STATE_TO_VALUE.get(state)
+        if position is not None:
+            device.status.position = position
+        self.async_write_ha_state()

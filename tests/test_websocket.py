@@ -22,7 +22,7 @@ class FakeWSMessage:
     def __init__(
         self,
         msg_type: aiohttp.WSMsgType,
-        data: str | None = None,
+        data: str | bytes | None = None,
         json_data: dict | None = None,
     ) -> None:
         self.type = msg_type
@@ -75,7 +75,9 @@ class FakeSession:
     """Returns queued websockets from ws_connect; raises when exhausted."""
 
     def __init__(
-        self, *websockets: FakeWebSocket, error: Exception | None = None
+        self,
+        *websockets: FakeWebSocket,
+        error: Exception | None = None,
     ) -> None:
         self._websockets = list(websockets)
         self._error = error
@@ -95,7 +97,7 @@ class FakeSession:
                 "headers": headers,
                 "origin": origin,
                 "heartbeat": heartbeat,
-            }
+            },
         )
         if self._error is not None:
             raise self._error
@@ -115,7 +117,8 @@ async def token_provider() -> str:
 
 
 def make_client(
-    session: FakeSession, on_message: Any = None
+    session: FakeSession,
+    on_message: Any = None,
 ) -> OpenMoticsCloudWebSocket:
     return OpenMoticsCloudWebSocket(
         session=session,  # type: ignore[arg-type]
@@ -184,7 +187,7 @@ async def test_answers_msgpack_ping_with_pong() -> None:
                 data=msgpack.packb({"type": "PING", "data": {"seq": 7}}),
             ),
             FakeWSMessage(aiohttp.WSMsgType.CLOSE),
-        ]
+        ],
     )
     session = FakeSession(ws)
     client = make_client(session, on_message=received.append)
@@ -207,7 +210,7 @@ async def test_dispatches_msgpack_binary_messages_to_callback() -> None:
                 data=msgpack.packb(payload),
             ),
             FakeWSMessage(aiohttp.WSMsgType.CLOSE),
-        ]
+        ],
     )
     session = FakeSession(ws)
     client = make_client(session, on_message=received.append)
@@ -230,7 +233,7 @@ async def test_dispatches_text_messages_to_callback() -> None:
                 json_data=payload,
             ),
             FakeWSMessage(aiohttp.WSMsgType.CLOSE),
-        ]
+        ],
     )
     session = FakeSession(ws)
     client = make_client(session, on_message=received.append)

@@ -15,6 +15,8 @@ dev = [
   "isal",
   "colorlog",
   "debugpy",
+  "msgpack",
+  "pyrefly",
   "ruff",
   "prek",
   "pytest-homeassistant-custom-component",
@@ -23,10 +25,51 @@ dev = [
 [tool.uv]
 package = false
 
-[tool.mypy]
-[[tool.mypy.overrides]]
-module = "msgpack"
-ignore_missing_imports = true
+[tool.pyrefly]
+python-version = "3.14"
+project-includes = ["custom_components", "tests"]
+search-path = ["stubs"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py314"
+
+[tool.ruff.lint]
+select = [
+  "F",     # pyflakes
+  "E",     # pycodestyle errors
+  "W",     # pycodestyle warnings
+  "I",     # isort
+  "UP",    # pyupgrade
+  "B",     # flake8-bugbear
+  "C",     # mccabe complexity
+  "N",     # pep8-naming
+  "SIM",   # flake8-simplify
+  "RET",   # flake8-return
+  "ARG",   # flake8-unused-arguments
+  "COM",   # flake8-commas
+  "EM",    # flake8-errmsg
+  "TRY",   # tryceratops
+  "PERF",  # perflint
+  "ASYNC", # flake8-async
+  "PIE",   # flake8-pie
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Home Assistant platform and config-flow signatures are fixed by the
+# framework; unused `hass`/`kwargs`/`entry_data` parameters are required.
+"custom_components/rensonone/climate.py" = ["ARG001", "ARG002"]
+"custom_components/rensonone/diagnostics.py" = ["ARG001"]
+"custom_components/rensonone/config_flow.py" = ["ARG001", "ARG002"]
+"custom_components/rensonone/cover.py" = ["ARG001", "ARG002"]
+"custom_components/rensonone/light.py" = ["ARG001", "ARG002"]
+"custom_components/rensonone/oauth_impl.py" = ["ARG002"]
+"custom_components/rensonone/scene.py" = ["ARG001", "ARG002"]
+"custom_components/rensonone/sensor.py" = ["ARG001", "ARG002"]
+"custom_components/rensonone/switch.py" = ["ARG001", "ARG002"]
+# Test fixtures and fakes legitimately use unused parameters and
+# literal exception messages.
+"tests/*" = ["ARG", "EM"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

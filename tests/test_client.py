@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 import aiohttp
 import pytest
 
@@ -68,15 +70,18 @@ class FakeSession:
                 "json": json,
                 "params": params,
                 "headers": headers,
-            }
+            },
         )
         return self._responses.pop(0)
 
 
-def make_client(session: FakeSession, **kwargs: object) -> OpenMoticsCloud:
+def make_client(session: FakeSession, **kwargs: Any) -> OpenMoticsCloud:
     return OpenMoticsCloud(
-        token="test-token", session=session, installation_id=42, **kwargs
-    )  # type: ignore[arg-type]
+        token="test-token",
+        session=cast("aiohttp.ClientSession", session),
+        installation_id=42,
+        **kwargs,
+    )
 
 
 async def test_get_outputs_uses_control_filter_and_deserializes() -> None:
@@ -91,9 +96,9 @@ async def test_get_outputs_uses_control_filter_and_deserializes() -> None:
                         "status": {"on": True, "value": 50},
                     },
                     {"id": 2, "name": "Outlet", "type": "OUTLET"},
-                ]
-            }
-        )
+                ],
+            },
+        ),
     )
     client = make_client(session)
 
@@ -102,9 +107,11 @@ async def test_get_outputs_uses_control_filter_and_deserializes() -> None:
     assert len(outputs) == 2
     assert isinstance(outputs[0], Output)
     assert outputs[0].idx == 1
+    assert outputs[0].status is not None
     assert outputs[0].status.on is True
     assert outputs[0].status.value == 50
     # Missing status gets the zombie default.
+    assert outputs[1].status is not None
     assert outputs[1].status.on is None
     assert outputs[1].status.value is None
 
@@ -133,9 +140,9 @@ async def test_get_sensors_zombie_status() -> None:
         FakeResponse(
             json_data={
                 "data": [
-                    {"id": 3, "name": "Climate", "physical_quantity": "TEMPERATURE"}
-                ]
-            }
+                    {"id": 3, "name": "Climate", "physical_quantity": "TEMPERATURE"},
+                ],
+            },
         ),
     )
     client = make_client(session)
@@ -143,6 +150,7 @@ async def test_get_sensors_zombie_status() -> None:
     sensors = await client.get_sensors()
 
     assert isinstance(sensors[0], Sensor)
+    assert sensors[0].status is not None
     assert sensors[0].status.temperature is None
     assert sensors[0].status.humidity is None
 
@@ -188,7 +196,7 @@ async def test_change_shutter_position_sends_json_object() -> None:
 
     assert session.calls[0]["json"] == {"position": 25}
     assert session.calls[0]["url"].endswith(
-        "/base/installations/42/shutters/3/change_position"
+        "/base/installations/42/shutters/3/change_position",
     )
 
 
@@ -200,7 +208,7 @@ async def test_set_thermostat_temperature_uses_setpoint() -> None:
 
     assert session.calls[0]["json"] == {"temperature": 21.5}
     assert session.calls[0]["url"].endswith(
-        "/base/installations/42/thermostats/units/11/setpoint"
+        "/base/installations/42/thermostats/units/11/setpoint",
     )
 
 

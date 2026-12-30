@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         OpenMoticsCloudDataUpdateCoordinator,
     )
 
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -34,15 +35,15 @@ async def async_setup_entry(
     coordinator = entry.runtime_data.coordinator
 
     for index, om_light in enumerate(coordinator.data["outputs"]):
-        if om_light.name is None or not om_light.name or om_light.name == NOT_IN_USE:  # pyrefly: ignore
+        if om_light.name is None or not om_light.name or om_light.name == NOT_IN_USE:
             continue
 
         # Outputs can contain outlets and lights, so filter out only the lights
-        if om_light.output_type == "LIGHT":  # pyrefly: ignore
+        if om_light.output_type == "LIGHT":
             entities.append(OpenMoticsOutputLight(coordinator, index, om_light))
 
     for index, om_light in enumerate(coordinator.data["lights"]):
-        if om_light.name is None or not om_light.name or om_light.name == NOT_IN_USE:  # pyrefly: ignore
+        if om_light.name is None or not om_light.name or om_light.name == NOT_IN_USE:
             continue
 
         entities.append(OpenMoticsLight(coordinator, index, om_light))
@@ -64,22 +65,22 @@ def brightness_from_percentage(percent: float) -> int:
     return min(max(int(round(percent * 255 / 100, 0)), 0), 255)
 
 
-class OpenMoticsOutputLight(OpenMoticsEntity, LightEntity):
-    """Representation of a OpenMotics Output light."""
+class _BaseLight(OpenMoticsEntity, LightEntity):
+    """Shared implementation for OpenMotics lights and output lights."""
 
-    coordinator: OpenMoticsCloudDataUpdateCoordinator
+    _collection: str
 
     def __init__(
         self,
         coordinator: OpenMoticsCloudDataUpdateCoordinator,
         index: int,
-        device: Output,
+        device: Light | Output,
     ) -> None:
         """Initialize the light."""
         super().__init__(coordinator, index, device, "light")
 
-        # self._attr_supported_color_modes = set()
-
+        # Only advertise modes the status model actually carries (on/value);
+        # color temperature and color data are not exposed by the API.
         if "RANGE" in (device.capabilities or []):
             self._attr_supported_color_modes = {ColorMode.BRIGHTNESS}
             self._attr_color_mode = ColorMode.BRIGHTNESS
@@ -88,26 +89,25 @@ class OpenMoticsOutputLight(OpenMoticsEntity, LightEntity):
             self._attr_color_mode = ColorMode.ONOFF
 
     @property
-    def is_on(self) -> Any:
+    def is_on(self) -> bool | None:
         """Return true if device is on."""
-        try:
-            self._device = self.coordinator.data["outputs"][self.index]
-            return self._device.status.on
-        except AttributeError, KeyError:
+        device = self._refresh_device(self._collection)
+        if device is None or device.status is None:
             return None
+        return device.status.on
 
     @property
     def brightness(self) -> int | None:
         """Return the brightness of this light between 0..255."""
-        try:
-            self._device = self.coordinator.data["outputs"][self.index]
-            return brightness_from_percentage(self._device.status.value)
-        except AttributeError, KeyError:
+        device = self._refresh_device(self._collection)
+        if device is None or device.status is None or device.status.value is None:
             return None
+        return brightness_from_percentage(device.status.value)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn device on."""
         brightness = kwargs.get(ATTR_BRIGHTNESS)
+        value = brightness_to_percentage(brightness) if brightness is not None else None
         if brightness is not None:
             # Openmotics brightness (value) is between 0..100
             _LOGGER.debug(
@@ -115,25 +115,24 @@ class OpenMoticsOutputLight(OpenMoticsEntity, LightEntity):
                 self.device_id,
                 brightness,
             )
-            result = await self.coordinator.omclient.turn_on_output(
-                self.device_id,
-                brightness_to_percentage(brightness),  # value
-            )
         else:
             _LOGGER.debug("Turning on light: %s", self.device_id)
-            result = await self.coordinator.omclient.turn_on_output(
-                self.device_id,
-            )
-
+        result = await self._turn_on(self.device_id, value)
         await self._update_state_from_result(result, True, brightness)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn device off."""
         _LOGGER.debug("Turning off light: %s", self.device_id)
-        result = await self.coordinator.omclient.turn_off_output(
-            self.device_id,
-        )
+        result = await self._turn_off(self.device_id)
         await self._update_state_from_result(result, False, None)
+
+    async def _turn_on(self, device_id: int, value: int | None) -> Any:
+        """Turn the device on, optionally with a brightness value 0..100."""
+        raise NotImplementedError
+
+    async def _turn_off(self, device_id: int) -> Any:
+        """Turn the device off."""
+        raise NotImplementedError
 
     async def _update_state_from_result(
         self,
@@ -141,108 +140,44 @@ class OpenMoticsOutputLight(OpenMoticsEntity, LightEntity):
         state: bool,
         brightness: int | None,
     ) -> None:
-        if isinstance(result, dict) and result.get("_error") is None:
-            self._device.status.on = state  # pyrefly: ignore
-            if brightness is not None:
-                self._device.status.value = brightness_to_percentage(  # pyrefly: ignore
-                    brightness
-                )
-            self.async_write_ha_state()
-        else:
+        if not self._result_ok(result):
             _LOGGER.debug("Invalid result, refreshing all")
             await self.coordinator.async_refresh()
+            return
+        device = self._refresh_device(self._collection)
+        if device is None or device.status is None:
+            _LOGGER.debug("Invalid result, refreshing all")
+            await self.coordinator.async_refresh()
+            return
+        device.status.on = state
+        if brightness is not None:
+            device.status.value = brightness_to_percentage(brightness)
+        self.async_write_ha_state()
 
 
-class OpenMoticsLight(OpenMoticsEntity, LightEntity):
+class OpenMoticsOutputLight(_BaseLight):
+    """Representation of a OpenMotics Output light."""
+
+    _collection = "outputs"
+
+    async def _turn_on(self, device_id: int, value: int | None) -> Any:
+        """Turn the output on."""
+        return await self.coordinator.omclient.turn_on_output(device_id, value)
+
+    async def _turn_off(self, device_id: int) -> Any:
+        """Turn the output off."""
+        return await self.coordinator.omclient.turn_off_output(device_id)
+
+
+class OpenMoticsLight(_BaseLight):
     """Representation of a OpenMotics light."""
 
-    coordinator: OpenMoticsCloudDataUpdateCoordinator
+    _collection = "lights"
 
-    def __init__(
-        self,
-        coordinator: OpenMoticsCloudDataUpdateCoordinator,
-        index: int,
-        device: Light,
-    ) -> None:
-        """Initialize the light."""
-        super().__init__(coordinator, index, device, "light")
+    async def _turn_on(self, device_id: int, value: int | None) -> Any:
+        """Turn the light on."""
+        return await self.coordinator.omclient.turn_on_light(device_id, value)
 
-        capabilities = device.capabilities or []
-        if "RANGE" in capabilities:
-            self._attr_supported_color_modes = {ColorMode.BRIGHTNESS}
-            self._attr_color_mode = ColorMode.BRIGHTNESS
-        else:
-            self._attr_supported_color_modes = {ColorMode.ONOFF}
-            self._attr_color_mode = ColorMode.ONOFF
-
-        if "WHITE_TEMP" in capabilities:
-            self._attr_supported_color_modes.add(ColorMode.COLOR_TEMP)
-            self._attr_supported_color_modes.add(ColorMode.HS)
-
-        if "FULL_COLOR" in capabilities:
-            self._attr_supported_color_modes.add(ColorMode.RGBWW)
-
-    @property
-    def is_on(self) -> Any:
-        """Return true if device is on."""
-        try:
-            self._device = self.coordinator.data["lights"][self.index]
-            return self._device.status.on
-        except AttributeError, KeyError:
-            return None
-
-    @property
-    def brightness(self) -> int | None:
-        """Return the brightness of this light between 0..255."""
-        try:
-            self._device = self.coordinator.data["lights"][self.index]
-            return brightness_from_percentage(self._device.status.value)
-        except AttributeError, KeyError:
-            return None
-
-    async def async_turn_on(self, **kwargs: Any) -> None:
-        """Turn device on."""
-        brightness = kwargs.get(ATTR_BRIGHTNESS)
-        if brightness is not None:
-            # Openmotics brightness (value) is between 0..100
-            _LOGGER.debug(
-                "Turning on light: %s brightness %s",
-                self.device_id,
-                brightness,
-            )
-            result = await self.coordinator.omclient.turn_on_light(
-                self.device_id,
-                brightness_to_percentage(brightness),  # value
-            )
-        else:
-            _LOGGER.debug("Turning on light: %s", self.device_id)
-            result = await self.coordinator.omclient.turn_on_light(
-                self.device_id,
-            )
-
-        await self._update_state_from_result(result, True, brightness)
-
-    async def async_turn_off(self, **kwargs: Any) -> None:
-        """Turn device off."""
-        _LOGGER.debug("Turning off light: %s", self.device_id)
-        result = await self.coordinator.omclient.turn_off_light(
-            self.device_id,
-        )
-        await self._update_state_from_result(result, False, None)
-
-    async def _update_state_from_result(
-        self,
-        result: Any,
-        state: bool,
-        brightness: int | None,
-    ) -> None:
-        if isinstance(result, dict) and result.get("_error") is None:
-            self._device.status.on = state  # pyrefly: ignore
-            if brightness is not None:
-                self._device.status.value = brightness_to_percentage(  # pyrefly: ignore
-                    brightness
-                )  # pyrefly: ignore
-            self.async_write_ha_state()
-        else:
-            _LOGGER.debug("Invalid result, refreshing all")
-            await self.coordinator.async_refresh()
+    async def _turn_off(self, device_id: int) -> Any:
+        """Turn the light off."""
+        return await self.coordinator.omclient.turn_off_light(device_id)

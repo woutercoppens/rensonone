@@ -139,7 +139,8 @@ class RensonOneConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Ask for new credentials and update the entry in place."""
         return await self._async_step_credentials(
-            user_input, step_id="reconfigure_confirm"
+            user_input,
+            step_id="reconfigure_confirm",
         )
 
     async def _async_step_credentials(
@@ -183,7 +184,8 @@ class RensonOneConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=probatio.Schema(
                 {
                     probatio.Required(
-                        CONF_CLIENT_ID, default=entry.data.get(CONF_CLIENT_ID, "")
+                        CONF_CLIENT_ID,
+                        default=entry.data.get(CONF_CLIENT_ID, ""),
                     ): str,
                     probatio.Optional(CONF_CLIENT_SECRET): str,
                 },
@@ -194,7 +196,10 @@ class RensonOneConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _async_fetch_token(self) -> None:
         """Fetch a fresh client-credentials token for the entered credentials."""
         implementation = OpenMoticsOauth2Implementation(
-            self.hass, DOMAIN, self._client_id, self._client_secret
+            self.hass,
+            DOMAIN,
+            self._client_id,
+            self._client_secret,
         )
         self._token = await implementation.async_refresh_token({})
 
@@ -218,7 +223,7 @@ class RensonOneConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _async_create_entry(self, installation: Installation) -> ConfigFlowResult:
         """Create the config entry for the selected installation."""
         await self.async_set_unique_id(
-            f"rensonone-{self._client_id}-{installation.idx}"
+            f"rensonone-{self._client_id}-{installation.idx}",
         )
         self._abort_if_unique_id_configured()
         return self.async_create_entry(

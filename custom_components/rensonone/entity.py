@@ -28,7 +28,6 @@ class OpenMoticsEntity(CoordinatorEntity["OpenMoticsCloudDataUpdateCoordinator"]
         """Initialize the device."""
         super().__init__(coordinator=coordinator)
 
-        self.omclient = coordinator.omclient
         self._install_id = coordinator.install_id
         self._index = index
         self._device = device
@@ -38,17 +37,34 @@ class OpenMoticsEntity(CoordinatorEntity["OpenMoticsCloudDataUpdateCoordinator"]
 
         # inherited properties
         self._attr_name = device.name
-        self._attr_available = True
         # Because polling is so common, Home Assistant by default assumes
         # that your entity is based on polling.
         self._attr_should_poll = False
 
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, str(self.unique_id))},
+            identifiers={(DOMAIN, self.unique_id)},
             name=self.name if isinstance(self.name, str) else None,
             model=self._type,
             manufacturer="OpenMotics",
         )
+
+    def _refresh_device(self, collection: str) -> Any:
+        """Re-fetch the current device object from coordinator data.
+
+        Returns the fresh device, or ``None`` (and clears ``self._device``)
+        when the collection or index is no longer available.
+        """
+        try:
+            self._device = self.coordinator.data[collection][self.index]
+        except KeyError, IndexError, TypeError:
+            self._device = None
+            return None
+        return self._device
+
+    @staticmethod
+    def _result_ok(result: Any) -> bool:
+        """Return True when an action response reports success."""
+        return isinstance(result, dict) and result.get("_error") is None
 
     @property
     def device(self) -> Any:
@@ -56,42 +72,26 @@ class OpenMoticsEntity(CoordinatorEntity["OpenMoticsCloudDataUpdateCoordinator"]
         return self._device
 
     @property
-    def floor(self) -> Any:
-        """Return the floor of the device."""
-        location = getattr(self._device, "location", None)
-        if isinstance(location, dict):
-            return location.get("floor_id", "N/A")
-        return getattr(location, "floor_id", "N/A")
-
-    @property
-    def room(self) -> Any:
-        """Return the room of the device."""
-        location = getattr(self._device, "location", None)
-        if isinstance(location, dict):
-            return location.get("room_id", "N/A")
-        return getattr(location, "room_id", "N/A")
-
-    @property
-    def index(self) -> Any:
+    def index(self) -> int:
         """Return the index."""
         return self._index
 
     @property
-    def unique_id(self) -> Any:
+    def unique_id(self) -> str:
         """Return a unique ID."""
         return f"{self.install_id}-{self.device_id}"
 
     @property
-    def device_id(self) -> Any:
-        """Return a unique ID."""
+    def device_id(self) -> int:
+        """Return the device ID."""
         return self._idx
 
     @property
-    def type(self) -> Any:
-        """Return a unique ID."""
+    def type(self) -> str:
+        """Return the device type."""
         return self._type
 
     @property
-    def install_id(self) -> Any:
+    def install_id(self) -> int | None:
         """Return the installation ID."""
         return self._install_id

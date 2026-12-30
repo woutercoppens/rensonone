@@ -77,7 +77,7 @@ def test_name_and_domain_properties() -> None:
 async def test_token_error_propagates() -> None:
     from aiohttp import client_reqrep
     from homeassistant.exceptions import OAuth2TokenRequestError
-    from multidict import CIMultiDict
+    from multidict import CIMultiDict, CIMultiDictProxy
     from yarl import URL
 
     impl = make_impl()
@@ -85,7 +85,7 @@ async def test_token_error_propagates() -> None:
         request_info=client_reqrep.RequestInfo(
             method="POST",
             url=URL("https://example.invalid/token"),
-            headers=CIMultiDict(),
+            headers=CIMultiDictProxy(CIMultiDict()),
             real_url=URL("https://example.invalid/token"),
         ),
         status=400,

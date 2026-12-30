@@ -9,7 +9,7 @@ a fresh client-credentials grant on every refresh; there is no
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.helpers import oauth2
 from homeassistant.helpers.config_entry_oauth2_flow import (
@@ -52,7 +52,7 @@ class OpenMoticsOauth2Implementation(AbstractOAuth2BaseImplementation):
         """Domain that is providing the implementation."""
         return self._domain
 
-    async def _async_refresh_token(self, token: dict) -> dict:
+    async def _async_refresh_token(self, token: dict[str, Any]) -> dict[str, Any]:
         """Fetch a fresh client-credentials token."""
         data, headers = oauth2.client_auth(
             {

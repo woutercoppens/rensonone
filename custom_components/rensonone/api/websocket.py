@@ -209,14 +209,17 @@ class OpenMoticsCloudWebSocket:
                         # Answer the liveness probe; the server closes the
                         # connection (1008) when a PING goes unanswered.
                         await ws.send_bytes(
-                            msgpack.packb({"type": "PONG", "data": payload.get("data")})
+                            msgpack.packb(
+                                {"type": "PONG", "data": payload.get("data")},
+                            ),
                         )
                         continue
                     if payload.get("type") == "PONG":
                         continue
                     self._on_message(payload)
                 elif msg.type == aiohttp.WSMsgType.ERROR:
-                    raise ConnectionError(f"WebSocket error: {ws.exception()}")
+                    msg_text = f"WebSocket error: {ws.exception()}"
+                    raise ConnectionError(msg_text)
                 elif msg.type in (
                     aiohttp.WSMsgType.CLOSE,
                     aiohttp.WSMsgType.CLOSING,

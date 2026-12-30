@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator, Generator
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -18,7 +19,7 @@ from custom_components.rensonone.const import CONF_INSTALLATION_ID, DOMAIN
 
 
 @pytest.fixture(autouse=True)
-async def _no_websocket(hass: HomeAssistant) -> None:
+async def _no_websocket(hass: HomeAssistant) -> AsyncGenerator[None]:
     """Prevent the push WebSocket from connecting during entry setup."""
     with patch(
         "custom_components.rensonone.coordinator.OpenMoticsCloudDataUpdateCoordinator.async_start_websocket",
@@ -28,7 +29,7 @@ async def _no_websocket(hass: HomeAssistant) -> None:
 
 
 @pytest.fixture
-def mock_token_request() -> None:
+def mock_token_request() -> Generator[None]:
     """Make the client-credentials token request succeed."""
     with patch(
         "custom_components.rensonone.oauth_impl.oauth2.async_token_request",
@@ -38,21 +39,27 @@ def mock_token_request() -> None:
 
 
 @pytest.fixture
-def mock_api() -> None:
+def mock_api() -> Generator[None]:
     """Make all REST calls return empty collections."""
     with (
         patch.object(OpenMoticsCloud, "get_outputs", new=AsyncMock(return_value=[])),
         patch.object(OpenMoticsCloud, "get_lights", new=AsyncMock(return_value=[])),
         patch.object(
-            OpenMoticsCloud, "get_groupactions", new=AsyncMock(return_value=[])
+            OpenMoticsCloud,
+            "get_groupactions",
+            new=AsyncMock(return_value=[]),
         ),
         patch.object(OpenMoticsCloud, "get_shutters", new=AsyncMock(return_value=[])),
         patch.object(OpenMoticsCloud, "get_sensors", new=AsyncMock(return_value=[])),
         patch.object(
-            OpenMoticsCloud, "get_thermostat_groups", new=AsyncMock(return_value=[])
+            OpenMoticsCloud,
+            "get_thermostat_groups",
+            new=AsyncMock(return_value=[]),
         ),
         patch.object(
-            OpenMoticsCloud, "get_thermostat_units", new=AsyncMock(return_value=[])
+            OpenMoticsCloud,
+            "get_thermostat_units",
+            new=AsyncMock(return_value=[]),
         ),
     ):
         yield
@@ -71,7 +78,8 @@ async def test_flow_single_installation_creates_entry_directly(
         new=AsyncMock(return_value=[Installation(name="Home", idx=42)]),
     ):
         result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
+            DOMAIN,
+            context={"source": config_entries.SOURCE_USER},
         )
         assert result["type"] is FlowResultType.FORM
         assert result["step_id"] == "user"
@@ -107,11 +115,12 @@ async def test_flow_multiple_installations_shows_picker(
             return_value=[
                 Installation(name="Home", idx=42),
                 Installation(name="Office", idx=43),
-            ]
+            ],
         ),
     ):
         result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
+            DOMAIN,
+            context={"source": config_entries.SOURCE_USER},
         )
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -121,7 +130,8 @@ async def test_flow_multiple_installations_shows_picker(
         assert result["step_id"] == "installation"
 
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {CONF_INSTALLATION_ID: 43}
+            result["flow_id"],
+            {CONF_INSTALLATION_ID: 43},
         )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -130,18 +140,19 @@ async def test_flow_multiple_installations_shows_picker(
 
 
 async def test_flow_token_failure_shows_error(
-    hass: HomeAssistant, enable_custom_integrations: None
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
 ) -> None:
     """A failing token request re-shows the form with an error."""
     from aiohttp import client_reqrep
-    from multidict import CIMultiDict
+    from multidict import CIMultiDict, CIMultiDictProxy
     from yarl import URL
 
     error = OAuth2TokenRequestError(
         request_info=client_reqrep.RequestInfo(
             method="POST",
             url=URL("https://example.invalid/token"),
-            headers=CIMultiDict(),
+            headers=CIMultiDictProxy(CIMultiDict()),
             real_url=URL("https://example.invalid/token"),
         ),
         status=400,
@@ -153,7 +164,8 @@ async def test_flow_token_failure_shows_error(
         new=AsyncMock(side_effect=error),
     ):
         result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
+            DOMAIN,
+            context={"source": config_entries.SOURCE_USER},
         )
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -192,7 +204,8 @@ async def test_flow_reauth_updates_entry(
     assert result["step_id"] == "reauth_confirm"
 
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_CLIENT_ID: "client-id", CONF_CLIENT_SECRET: ""}
+        result["flow_id"],
+        {CONF_CLIENT_ID: "client-id", CONF_CLIENT_SECRET: ""},
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"

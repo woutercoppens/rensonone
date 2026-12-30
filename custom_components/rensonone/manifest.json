@@ -3,13 +3,10 @@
   "name": "Renson One",
   "codeowners": [],
   "config_flow": true,
-  "iot_class": "cloud_polling",
+  "iot_class": "cloud_push",
   "requirements": [
-    "aiohttp",
     "mashumaro",
-    "msgpack",
-    "orjson",
-    "yarl"
+    "msgpack"
   ],
-  "version": "0.0.1"
+  "version": "0.1.0"
 }

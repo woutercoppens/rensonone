@@ -1,16 +1,16 @@
-"""Support for HomeAssistant lights."""
+"""Support for HomeAssistant sensors."""
 
 from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
-from homeassistant.const import (
-    PERCENTAGE,
-    UnitOfPower,
-    UnitOfTemperature,
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorEntityDescription,
 )
+from homeassistant.const import PERCENTAGE, UnitOfPower, UnitOfTemperature
 
 from .const import NOT_IN_USE
 from .entity import OpenMoticsEntity
@@ -27,8 +27,30 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-ATTR_HUMIDITY = "humidity"
-ATTR_ILLUMINANCE = "illuminance"
+# Keyed by the (lowercased) physical_quantity of the sensor; the key also
+# names the matching field on the sensor's status object.
+SENSOR_DESCRIPTIONS: dict[str, SensorEntityDescription] = {
+    "temperature": SensorEntityDescription(
+        key="temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+    ),
+    "humidity": SensorEntityDescription(
+        key="humidity",
+        device_class=SensorDeviceClass.HUMIDITY,
+        native_unit_of_measurement=PERCENTAGE,
+    ),
+    "brightness": SensorEntityDescription(
+        key="brightness",
+        device_class=SensorDeviceClass.ILLUMINANCE,
+        native_unit_of_measurement=PERCENTAGE,
+    ),
+    "power": SensorEntityDescription(
+        key="power",
+        device_class=SensorDeviceClass.POWER,
+        native_unit_of_measurement=UnitOfPower.WATT,
+    ),
+}
 
 
 async def async_setup_entry(
@@ -37,25 +59,21 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Sensors for OpenMotics Controller."""
-    entities = []
+    entities: list[SensorEntity] = []
 
     coordinator = entry.runtime_data.coordinator
 
     for index, om_sensor in enumerate(coordinator.data["sensors"]):
-        if om_sensor.name is None or not om_sensor.name or om_sensor.name == NOT_IN_USE:  # pyrefly: ignore
+        if om_sensor.name is None or not om_sensor.name or om_sensor.name == NOT_IN_USE:
             continue
 
-        if om_sensor.physical_quantity == "temperature":  # pyrefly: ignore
-            entities.append(OpenMoticsTemperature(coordinator, index, om_sensor))
+        description = SENSOR_DESCRIPTIONS.get(
+            (om_sensor.physical_quantity or "").lower(),
+        )
+        if description is None:
+            continue
 
-        if om_sensor.physical_quantity == "humidity":
-            entities.append(OpenMoticsHumidity(coordinator, index, om_sensor))
-
-        if om_sensor.physical_quantity == "brightness":
-            entities.append(OpenMoticsBrightness(coordinator, index, om_sensor))
-
-        if om_sensor.physical_quantity == "power":
-            entities.append(OpenMoticsPower(coordinator, index, om_sensor))
+        entities.append(OpenMoticsSensor(coordinator, index, om_sensor, description))
 
     if not entities:
         _LOGGER.info("No OpenMotics sensors added")
@@ -73,75 +91,18 @@ class OpenMoticsSensor(OpenMoticsEntity, SensorEntity):
         self,
         coordinator: OpenMoticsCloudDataUpdateCoordinator,
         index: int,
-        device: dict[str, Any],
+        device: Any,
+        description: SensorEntityDescription,
     ) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator, index, device, "sensor")
-
-        self._state = None
-
-
-class OpenMoticsTemperature(OpenMoticsSensor):
-    """Representation of a OpenMotics temperature sensor."""
-
-    _attr_device_class = SensorDeviceClass.TEMPERATURE
-    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+        # pyrefly: ignore[bad-override-mutable-attribute]  # HA idiom
+        self.entity_description = description
 
     @property
     def native_value(self) -> float | None:
-        """Return % chance the aurora is visible."""
-        try:
-            self._device = self.coordinator.data["sensors"][self.index]
-            return self._device.status.temperature
-        except AttributeError, KeyError:
+        """Return the current value of the sensor."""
+        device = self._refresh_device("sensors")
+        if device is None or device.status is None:
             return None
-
-
-class OpenMoticsHumidity(OpenMoticsSensor):
-    """Representation of a OpenMotics humidity sensor."""
-
-    _attr_device_class = SensorDeviceClass.HUMIDITY
-    _attr_native_unit_of_measurement = PERCENTAGE
-
-    @property
-    def native_value(self) -> float | None:
-        """Return % chance the aurora is visible."""
-        try:
-            self._device = self.coordinator.data["sensors"][self.index]
-            return self._device.status.humidity
-        except AttributeError, KeyError:
-            return None
-
-
-class OpenMoticsBrightness(OpenMoticsSensor):
-    """Representation of a OpenMotics humidity sensor."""
-
-    _attr_device_class = SensorDeviceClass.ILLUMINANCE
-    # _attr_native_unit_of_measurement = LIGHT_LUX
-    # TODO: convert percentage to flux
-    _attr_native_unit_of_measurement = PERCENTAGE
-
-    @property
-    def native_value(self) -> float | None:
-        """Return % chance the aurora is visible."""
-        try:
-            self._device = self.coordinator.data["sensors"][self.index]
-            return self._device.status.brightness
-        except AttributeError, KeyError:
-            return None
-
-
-class OpenMoticsPower(OpenMoticsSensor):
-    """Representation of a OpenMotics humidity sensor."""
-
-    _attr_device_class = SensorDeviceClass.POWER
-    _attr_native_unit_of_measurement = UnitOfPower.WATT
-
-    @property
-    def native_value(self) -> float | None:
-        """Return % chance the aurora is visible."""
-        try:
-            self._device = self.coordinator.data["sensors"][self.index]
-            return self._device.status.power
-        except AttributeError, KeyError:
-            return None
+        return getattr(device.status, self.entity_description.key, None)

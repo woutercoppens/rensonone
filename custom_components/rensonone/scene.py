@@ -59,8 +59,6 @@ class OpenMoticsScene(OpenMoticsEntity, Scene):
         """Initialize the scene."""
         super().__init__(coordinator, index, om_scene, "scene")
 
-        self._device = self.coordinator.data["groupactions"][self.index]
-
     async def async_activate(self, **kwargs: Any) -> None:
         """Activate the scene."""
         await self.coordinator.omclient.trigger_groupaction(

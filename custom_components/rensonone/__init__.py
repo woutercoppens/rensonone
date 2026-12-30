@@ -22,8 +22,6 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-type RensonOneConfigEntry = OpenMoticsCloudConfigEntry
-
 
 @dataclass
 class RensonOneRuntimeData:

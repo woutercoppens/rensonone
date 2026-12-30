@@ -86,22 +86,24 @@ class OpenMoticsCloudDataUpdateCoordinator(
         This is the place to pre-process the data to lookup tables
         so entities can quickly look up their data.
         """
-        my_outputs: list[Any] = []
-        my_lights: list[Any] = []
-        my_groupactions: list[Any] = []
-        my_shutters: list[Any] = []
-        my_sensors: list[Any] = []
-        my_thermostatgroups: list[Any] = []
-        my_thermostatunits: list[Any] = []
-
         try:
-            my_outputs = await self._omclient.get_outputs()
-            my_lights = await self._omclient.get_lights()
-            my_groupactions = await self._omclient.get_groupactions()
-            my_shutters = await self._omclient.get_shutters()
-            my_sensors = await self._omclient.get_sensors()
-            my_thermostatgroups = await self._omclient.get_thermostat_groups()
-            my_thermostatunits = await self._omclient.get_thermostat_units()
+            (
+                my_outputs,
+                my_lights,
+                my_groupactions,
+                my_shutters,
+                my_sensors,
+                my_thermostatgroups,
+                my_thermostatunits,
+            ) = await asyncio.gather(
+                self._omclient.get_outputs(),
+                self._omclient.get_lights(),
+                self._omclient.get_groupactions(),
+                self._omclient.get_shutters(),
+                self._omclient.get_sensors(),
+                self._omclient.get_thermostat_groups(),
+                self._omclient.get_thermostat_units(),
+            )
         except (OpenMoticsConnectionTimeoutError, OpenMoticsConnectionError) as err:
             raise UpdateFailed(
                 translation_domain=DOMAIN,
@@ -114,13 +116,10 @@ class OpenMoticsCloudDataUpdateCoordinator(
                 translation_key="ssl_failed",
                 translation_placeholders={"error": repr(err)},
             ) from err
-        # https://developers.home-assistant.io/docs/integration_setup_failures#handling-expired-credentials
-        #
-        # Sometimes the connection fails because of expired credentials, but we don't want to raise an error in that case,
-        # because the credentials will be refreshed automatically and the next update will succeed.
-        # If we trigger ConfigEntryAuthFailed, the device will be disabled and the user will have to re-enable it.
-        # At his moment, we don't know why these credentials got expired.
-        #
+        # Expired credentials are refreshed automatically on the next
+        # request, so surface them as an update failure instead of
+        # ConfigEntryAuthFailed (which would disable the entry).
+        # See https://developers.home-assistant.io/docs/integration_setup_failures#handling-expired-credentials
         except AuthenticationError as err:
             raise UpdateFailed(
                 translation_domain=DOMAIN,
@@ -152,7 +151,7 @@ class OpenMoticsCloudDataUpdateCoordinator(
         return self._omclient
 
     @property
-    def install_id(self) -> Any:
+    def install_id(self) -> int | None:
         """Return the installation ID."""
         return self._install_id
 
@@ -189,47 +188,73 @@ class OpenMoticsCloudDataUpdateCoordinator(
         """Apply a pushed event to coordinator data and notify entities."""
         if not self.data:
             return
+        parsed = self._parse_ws_event(message)
+        if parsed is None:
+            return
+        event_type, collection, data, device_id = parsed
+        for device in self.data.get(collection, []):
+            if device.idx != device_id:
+                continue
+            if self._apply_ws_update(device, event_type, data):
+                _LOGGER.debug(
+                    "Applied WS event %s for device %s",
+                    event_type,
+                    device_id,
+                )
+                self.async_set_updated_data(self.data)
+            else:
+                _LOGGER.info("WS message without a usable status: %s", message)
+            return
+        _LOGGER.info("WS event for unknown device %s: %s", device_id, message)
+
+    def _parse_ws_event(
+        self,
+        message: dict[str, Any],
+    ) -> tuple[str, str, dict[str, Any], int] | None:
+        """Extract (event_type, collection, data, device_id) from a message."""
         event_type = message.get("type") or message.get("event")
         if isinstance(event_type, dict):
             event_type = event_type.get("type")
         if not isinstance(event_type, str):
             _LOGGER.info("Ignoring WS message without a type: %s", message)
-            return
+            return None
         collection = _WS_EVENT_COLLECTIONS.get(event_type)
         data = message.get("data")
         if collection is None or not isinstance(data, dict):
             _LOGGER.info("Ignoring WS message: %s", message)
-            return
+            return None
         raw_id = data.get("id")
         if not isinstance(raw_id, (int, str)):
             _LOGGER.info("WS message without a numeric id: %s", message)
-            return
+            return None
         try:
             device_id = int(raw_id)
         except ValueError:
             _LOGGER.info("WS message without a numeric id: %s", message)
-            return
-        for device in self.data.get(collection, []):
-            if device.idx != device_id:
-                continue
-            if isinstance(data.get("status"), dict) and device.status is not None:
-                for key, value in data["status"].items():
-                    if hasattr(device.status, key):
-                        setattr(device.status, key, value)
-            elif (
-                event_type == "SENSOR_CHANGE"
-                and isinstance(data.get("value"), (int, float))
-                and getattr(device, "physical_quantity", None)
-                and device.status is not None
-            ):
-                # Local-gateway shape: a bare value for the sensor's quantity.
-                attr = device.physical_quantity.lower()
-                if hasattr(device.status, attr):
-                    setattr(device.status, attr, data["value"])
-            else:
-                _LOGGER.info("WS message without a usable status: %s", message)
-                return
-            _LOGGER.debug("Applied WS event %s for device %s", event_type, device_id)
-            self.async_set_updated_data(self.data)
-            return
-        _LOGGER.info("WS event for unknown device %s: %s", device_id, message)
+            return None
+        return event_type, collection, data, device_id
+
+    @staticmethod
+    def _apply_ws_update(
+        device: Any,
+        event_type: str,
+        data: dict[str, Any],
+    ) -> bool:
+        """Apply a pushed status/value to a device. Return True if applied."""
+        if isinstance(data.get("status"), dict) and device.status is not None:
+            for key, value in data["status"].items():
+                if hasattr(device.status, key):
+                    setattr(device.status, key, value)
+            return True
+        if (
+            event_type == "SENSOR_CHANGE"
+            and isinstance(data.get("value"), (int, float))
+            and getattr(device, "physical_quantity", None)
+            and device.status is not None
+        ):
+            # Local-gateway shape: a bare value for the sensor's quantity.
+            attr = device.physical_quantity.lower()
+            if hasattr(device.status, attr):
+                setattr(device.status, attr, data["value"])
+                return True
+        return False

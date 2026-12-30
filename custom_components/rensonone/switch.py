@@ -29,19 +29,17 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Switches for OpenMotics Controller."""
-    entities = []
+    entities: list[SwitchEntity] = []
 
     coordinator = entry.runtime_data.coordinator
 
     for index, om_outlet in enumerate(coordinator.data["outputs"]):
-        if (
-            om_outlet.name is None or not om_outlet.name or om_outlet.name == NOT_IN_USE  # pyrefly: ignore
-        ):
+        if om_outlet.name is None or not om_outlet.name or om_outlet.name == NOT_IN_USE:
             continue
 
         # Outputs can contain outlets and lights, so filter out only the outlets
         # (aka switches)
-        if om_outlet.output_type != "LIGHT":  # pyrefly: ignore
+        if om_outlet.output_type != "LIGHT":
             entities.append(OpenMoticsSwitch(coordinator, index, om_outlet))
 
     if not entities:
@@ -58,22 +56,21 @@ class OpenMoticsSwitch(OpenMoticsEntity, SwitchEntity):
         self,
         coordinator: OpenMoticsCloudDataUpdateCoordinator,
         index: int,
-        om_switch: dict[str, Any],
+        om_switch: Any,
     ) -> None:
         """Initialize the switch."""
         super().__init__(coordinator, index, om_switch, "switch")
 
     @property
-    def is_on(self) -> Any:
+    def is_on(self) -> bool | None:
         """Return true if device is on."""
-        try:
-            self._device = self.coordinator.data["outputs"][self.index]
-            return self._device.status.on
-        except AttributeError, KeyError:
+        device = self._refresh_device("outputs")
+        if device is None or device.status is None:
             return None
+        return device.status.on
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Turn device off."""
+        """Turn device on."""
         result = await self.coordinator.omclient.turn_on_output(
             self.device_id,
             100,  # value is required but an outlet goes only on/off so we set it to 100
@@ -88,7 +85,7 @@ class OpenMoticsSwitch(OpenMoticsEntity, SwitchEntity):
         await self._update_state_from_result(result, False)
 
     async def async_toggle(self, **kwargs: Any) -> None:
-        """Turn device off."""
+        """Toggle the device."""
         await self.coordinator.omclient.toggle_output(
             self.device_id,
         )
@@ -97,27 +94,35 @@ class OpenMoticsSwitch(OpenMoticsEntity, SwitchEntity):
     @property
     def icon(self) -> str | None:
         """Return the icon to use."""
+        device = self._refresh_device("outputs")
+        if device is None:
+            return None
         # Valve
-        if self._device.output_type == "VALVE":  # pyrefly: ignore
+        if device.output_type == "VALVE":
             if self.is_on:
                 return "mdi:valve-open"
             return "mdi:valve-closed"
         # Fan / Ventilation.
-        if self._device.output_type == "VENTILATION":  # pyrefly: ignore
+        if device.output_type == "VENTILATION":
             if self.is_on:
                 return "mdi:fan"
             return "mdi:fan-off"
         # HVAC.
-        if self._device.output_type == "HVAC":  # pyrefly: ignore
+        if device.output_type == "HVAC":
             if self.is_on:
                 return "mdi:hvac"
             return "mdi:hvac-off"
         return None
 
     async def _update_state_from_result(self, result: Any, state: bool) -> None:
-        if isinstance(result, dict) and result.get("success") is True:
-            self._device.status.on = state  # pyrefly: ignore
-            self.async_write_ha_state()
-        else:
+        if not self._result_ok(result):
             _LOGGER.debug("Invalid result, refreshing all")
             await self.coordinator.async_refresh()
+            return
+        device = self._refresh_device("outputs")
+        if device is None or device.status is None:
+            _LOGGER.debug("Invalid result, refreshing all")
+            await self.coordinator.async_refresh()
+            return
+        device.status.on = state
+        self.async_write_ha_state()

@@ -6,16 +6,10 @@ from datetime import timedelta
 
 from homeassistant.const import Platform
 
-NAME = "Renson One"
-ATTR_MANUFACTURER = "OpenMotics"
 DOMAIN = "rensonone"
-VERSION = "0.1.0"
 
 NOT_IN_USE = "NOT_IN_USE"
 
-# The state of a light is refreshed every 30 seconds (more or less).
-# Setting the interval between updates to 30 seconds was just a little bit
-# to late. 28 seconds is better.
 DEFAULT_SCAN_INTERVAL = timedelta(seconds=30)
 
 PLATFORMS = [
@@ -30,12 +24,10 @@ PLATFORMS = [
 PRESET_AUTO = "auto"
 PRESET_PARTY = "party"
 PRESET_MANUAL = "manual"
-PRESET_VACATION = "vacantion"
+PRESET_VACATION = "vacation"
 
 # Configuration
 CONF_INSTALLATION_ID = "installation_id"
-
-DEFAULT_NAME = DOMAIN
 
 # Cloud API (formerly api/const.py)
 CLOUD_BASE_URL = "https://api.openmotics.com/api"
