@@ -11,6 +11,8 @@ from .const import NOT_IN_USE
 from .entity import OpenMoticsEntity
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable
+
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -21,6 +23,13 @@ if TYPE_CHECKING:
 
 
 _LOGGER = logging.getLogger(__name__)
+
+# Output type -> (icon when on, icon when off).
+_ICONS_BY_TYPE = {
+    "VALVE": ("mdi:valve-open", "mdi:valve-closed"),
+    "VENTILATION": ("mdi:fan", "mdi:fan-off"),
+    "HVAC": ("mdi:hvac", "mdi:hvac-off"),
+}
 
 
 async def async_setup_entry(
@@ -34,7 +43,7 @@ async def async_setup_entry(
     coordinator = entry.runtime_data.coordinator
 
     for index, om_outlet in enumerate(coordinator.data["outputs"]):
-        if om_outlet.name is None or not om_outlet.name or om_outlet.name == NOT_IN_USE:
+        if not om_outlet.name or om_outlet.name == NOT_IN_USE:
             continue
 
         # Outputs can contain outlets and lights, so filter out only the outlets
@@ -50,7 +59,7 @@ async def async_setup_entry(
 
 
 class OpenMoticsSwitch(OpenMoticsEntity, SwitchEntity):
-    """Representation of a OpenMotics switch."""
+    """Representation of an OpenMotics switch."""
 
     def __init__(
         self,
@@ -70,25 +79,22 @@ class OpenMoticsSwitch(OpenMoticsEntity, SwitchEntity):
         return device.status.on
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Turn device on."""
-        result = await self.coordinator.omclient.turn_on_output(
-            self.device_id,
-            100,  # value is required but an outlet goes only on/off so we set it to 100
+        """Turn device on (outlets only go on/off, so use the full 100 value)."""
+        await self._async_set_state(
+            self.coordinator.omclient.turn_on_output(self.device_id, 100),
+            True,
         )
-        await self._update_state_from_result(result, True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn device off."""
-        result = await self.coordinator.omclient.turn_off_output(
-            self.device_id,
+        await self._async_set_state(
+            self.coordinator.omclient.turn_off_output(self.device_id),
+            False,
         )
-        await self._update_state_from_result(result, False)
 
     async def async_toggle(self, **kwargs: Any) -> None:
         """Toggle the device."""
-        await self.coordinator.omclient.toggle_output(
-            self.device_id,
-        )
+        await self.coordinator.omclient.toggle_output(self.device_id)
         await self.coordinator.async_refresh()
 
     @property
@@ -97,32 +103,21 @@ class OpenMoticsSwitch(OpenMoticsEntity, SwitchEntity):
         device = self._refresh_device("outputs")
         if device is None:
             return None
-        # Valve
-        if device.output_type == "VALVE":
-            if self.is_on:
-                return "mdi:valve-open"
-            return "mdi:valve-closed"
-        # Fan / Ventilation.
-        if device.output_type == "VENTILATION":
-            if self.is_on:
-                return "mdi:fan"
-            return "mdi:fan-off"
-        # HVAC.
-        if device.output_type == "HVAC":
-            if self.is_on:
-                return "mdi:hvac"
-            return "mdi:hvac-off"
-        return None
+        icons = _ICONS_BY_TYPE.get(device.output_type)
+        if icons is None:
+            return None
+        return icons[0] if self.is_on else icons[1]
+
+    async def _async_set_state(self, request: Awaitable[Any], state: bool) -> None:
+        """Run a client request and apply its result to the local state."""
+        await self._update_state_from_result(await request, state)
 
     async def _update_state_from_result(self, result: Any, state: bool) -> None:
-        if not self._result_ok(result):
-            _LOGGER.debug("Invalid result, refreshing all")
-            await self.coordinator.async_refresh()
-            return
-        device = self._refresh_device("outputs")
-        if device is None or device.status is None:
-            _LOGGER.debug("Invalid result, refreshing all")
-            await self.coordinator.async_refresh()
-            return
-        device.status.on = state
-        self.async_write_ha_state()
+        if self._result_ok(result):
+            device = self._refresh_device("outputs")
+            if device is not None and device.status is not None:
+                device.status.on = state
+                self.async_write_ha_state()
+                return
+        _LOGGER.debug("Invalid result, refreshing all")
+        await self.coordinator.async_refresh()

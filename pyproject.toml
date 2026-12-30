@@ -28,7 +28,7 @@ package = false
 [tool.pyrefly]
 python-version = "3.14"
 project-includes = ["custom_components", "tests"]
-search-path = ["stubs"]
+search-path = ["stubs", "tests"]
 
 [tool.ruff]
 line-length = 88

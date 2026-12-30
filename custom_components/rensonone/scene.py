@@ -29,12 +29,12 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Scenes for OpenMotics Controller."""
-    entities = []
+    entities: list[Scene] = []
 
     coordinator = entry.runtime_data.coordinator
 
     for index, om_scene in enumerate(coordinator.data["groupactions"]):
-        if om_scene.name is None or not om_scene.name or om_scene.name == NOT_IN_USE:  # pyrefly: ignore
+        if not om_scene.name or om_scene.name == NOT_IN_USE:
             continue
         entities.append(OpenMoticsScene(coordinator, index, om_scene))
 
@@ -46,7 +46,7 @@ async def async_setup_entry(
 
 
 class OpenMoticsScene(OpenMoticsEntity, Scene):
-    """Representation of a OpenMotics group action."""
+    """Representation of an OpenMotics group action."""
 
     coordinator: OpenMoticsCloudDataUpdateCoordinator
 
@@ -54,13 +54,11 @@ class OpenMoticsScene(OpenMoticsEntity, Scene):
         self,
         coordinator: OpenMoticsCloudDataUpdateCoordinator,
         index: int,
-        om_scene: dict[str, Any],
+        om_scene: Any,
     ) -> None:
         """Initialize the scene."""
         super().__init__(coordinator, index, om_scene, "scene")
 
     async def async_activate(self, **kwargs: Any) -> None:
         """Activate the scene."""
-        await self.coordinator.omclient.trigger_groupaction(
-            self.device_id,
-        )
+        await self.coordinator.omclient.trigger_groupaction(self.device_id)

@@ -16,13 +16,14 @@ from homeassistant.const import (
     STATE_OPEN,
     STATE_OPENING,
     STATE_PAUSED,
-    STATE_UNKNOWN,
 )
 
 from .const import NOT_IN_USE
 from .entity import OpenMoticsEntity
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable
+
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -38,7 +39,6 @@ VALUE_TO_STATE = {
     "UP": STATE_OPEN,
     "GOING_UP": STATE_OPENING,
     "STOPPED": STATE_PAUSED,
-    None: STATE_UNKNOWN,
 }
 STATE_TO_VALUE = {v: k for k, v in VALUE_TO_STATE.items()}
 
@@ -56,7 +56,7 @@ async def async_setup_entry(
     coordinator = entry.runtime_data.coordinator
 
     for index, om_cover in enumerate(coordinator.data["shutters"]):
-        if om_cover.name is None or not om_cover.name or om_cover.name == NOT_IN_USE:
+        if not om_cover.name or om_cover.name == NOT_IN_USE:
             continue
         entities.append(OpenMoticsShutter(coordinator, index, om_cover))
 
@@ -68,7 +68,7 @@ async def async_setup_entry(
 
 
 class OpenMoticsShutter(OpenMoticsEntity, CoverEntity):
-    """Representation of a OpenMotics shutter."""
+    """Representation of an OpenMotics shutter."""
 
     coordinator: OpenMoticsCloudDataUpdateCoordinator
 
@@ -96,21 +96,20 @@ class OpenMoticsShutter(OpenMoticsEntity, CoverEntity):
             return None
         return VALUE_TO_STATE.get(device.status.state.upper())
 
+    def _is_in_state(self, state: str) -> bool | None:
+        """Return whether the shutter is currently in the given HA state."""
+        current = self._state_from_device(self._refresh_device("shutters"))
+        return None if current is None else current == state
+
     @property
     def is_opening(self) -> bool | None:
         """Return if the cover is opening or not."""
-        state = self._state_from_device(self._refresh_device("shutters"))
-        if state is None:
-            return None
-        return state == STATE_OPENING
+        return self._is_in_state(STATE_OPENING)
 
     @property
     def is_closing(self) -> bool | None:
         """Return if the cover is closing or not."""
-        state = self._state_from_device(self._refresh_device("shutters"))
-        if state is None:
-            return None
-        return state == STATE_CLOSING
+        return self._is_in_state(STATE_CLOSING)
 
     @property
     def is_closed(self) -> bool | None:
@@ -129,9 +128,9 @@ class OpenMoticsShutter(OpenMoticsEntity, CoverEntity):
         if device is None or device.status is None:
             return None
         if self._attr_supported_features & CoverEntityFeature.SET_POSITION:
-            if device.status.position is None:
-                return None
-            return 100 - device.status.position
+            return (
+                None if device.status.position is None else 100 - device.status.position
+            )
         state = self._state_from_device(device)
         if state == STATE_CLOSED:
             return 0
@@ -143,35 +142,48 @@ class OpenMoticsShutter(OpenMoticsEntity, CoverEntity):
 
     async def async_open_cover(self, **kwargs: Any) -> None:
         """Open the window cover."""
-        result = await self.coordinator.omclient.move_shutter_up(
-            self.device_id,
+        await self._async_move(
+            self.coordinator.omclient.move_shutter_up(self.device_id),
+            state=STATE_OPENING,
         )
-        await self._update_state_from_result(result, state=STATE_OPENING)
 
     async def async_close_cover(self, **kwargs: Any) -> None:
         """Close the window cover."""
-        result = await self.coordinator.omclient.move_shutter_down(
-            self.device_id,
+        await self._async_move(
+            self.coordinator.omclient.move_shutter_down(self.device_id),
+            state=STATE_CLOSING,
         )
-        await self._update_state_from_result(result, state=STATE_CLOSING)
 
     async def async_stop_cover(self, **kwargs: Any) -> None:
         """Stop the window cover."""
-        result = await self.coordinator.omclient.stop_shutter(
-            self.device_id,
+        await self._async_move(
+            self.coordinator.omclient.stop_shutter(self.device_id),
+            state=STATE_PAUSED,
         )
-        await self._update_state_from_result(result, state=STATE_PAUSED)
 
     async def async_set_cover_position(self, **kwargs: Any) -> None:
         """Move the cover to a specific position."""
         if not self._attr_supported_features & CoverEntityFeature.SET_POSITION:
             return
         position = 100 - kwargs[ATTR_POSITION]
-        result = await self.coordinator.omclient.change_shutter_position(
-            self.device_id,
-            position,
+        await self._async_move(
+            self.coordinator.omclient.change_shutter_position(self.device_id, position),
+            position=position,
         )
-        await self._update_state_from_result(result, position=position)
+
+    async def _async_move(
+        self,
+        request: Awaitable[Any],
+        *,
+        state: str | None = None,
+        position: int | None = None,
+    ) -> None:
+        """Run a client request and apply its result to the local state."""
+        await self._update_state_from_result(
+            await request,
+            state=state,
+            position=position,
+        )
 
     async def _update_state_from_result(
         self,
@@ -180,17 +192,14 @@ class OpenMoticsShutter(OpenMoticsEntity, CoverEntity):
         state: str | None = None,
         position: int | None = None,
     ) -> None:
-        if not self._result_ok(result):
-            _LOGGER.debug("Invalid result, refreshing all")
-            await self.coordinator.async_refresh()
-            return
-        device = self._refresh_device("shutters")
-        if device is None or device.status is None:
-            _LOGGER.debug("Invalid result, refreshing all")
-            await self.coordinator.async_refresh()
-            return
-        if state is not None:
-            device.status.state = STATE_TO_VALUE.get(state)
-        if position is not None:
-            device.status.position = position
-        self.async_write_ha_state()
+        if self._result_ok(result):
+            device = self._refresh_device("shutters")
+            if device is not None and device.status is not None:
+                if state is not None:
+                    device.status.state = STATE_TO_VALUE.get(state)
+                if position is not None:
+                    device.status.position = position
+                self.async_write_ha_state()
+                return
+        _LOGGER.debug("Invalid result, refreshing all")
+        await self.coordinator.async_refresh()

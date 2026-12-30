@@ -1,4 +1,4 @@
-"""Support for OpenMotics thermostat(hroup)s."""
+"""Support for OpenMotics thermostat groups and units."""
 
 from __future__ import annotations
 
@@ -30,22 +30,16 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-
-HVAC_MODES_TO_OM: dict[HVACMode, str] = {
-    # HVACMode.HEAT_COOL: "Auto",
-    HVACMode.COOL: "COOLING",
-    # HVACMode.DRY : "Dry",
-    # HVACMode.FAN_ONLY : "Fan",
-    HVACMode.HEAT: "HEATING",
-    HVACMode.OFF: "OFF",
+# OpenMotics status mode -> Home Assistant hvac mode / action.
+OM_TO_HVAC_MODES: dict[str, HVACMode] = {
+    "COOLING": HVACMode.COOL,
+    "HEATING": HVACMode.HEAT,
+    "OFF": HVACMode.OFF,
 }
-OM_TO_HVAC_MODES = {v: k for k, v in HVAC_MODES_TO_OM.items()}
-
-HVAC_ACTIONS_TO_OM: dict[HVACAction, str] = {
-    HVACAction.COOLING: "COOLING",
-    HVACAction.HEATING: "HEATING",
+OM_TO_HVAC_ACTIONS: dict[str, HVACAction] = {
+    "COOLING": HVACAction.COOLING,
+    "HEATING": HVACAction.HEATING,
 }
-OM_TO_HVAC_ACTIONS = {v: k for k, v in HVAC_ACTIONS_TO_OM.items()}
 
 PRESET_MODES_TO_OM: dict[str, str] = {
     PRESET_AUTO: "AUTO",
@@ -57,59 +51,68 @@ PRESET_MODES_TO_OM: dict[str, str] = {
 OM_TO_PRESET_MODES = {v: k for k, v in PRESET_MODES_TO_OM.items()}
 
 
+def _hvac_modes(capabilities: list[Any] | None) -> list[HVACMode]:
+    """Build the supported hvac modes from a thermostat group's capabilities."""
+    modes = [HVACMode.OFF]
+    if "HEATING" in (capabilities or []):
+        modes.append(HVACMode.HEAT)
+    if "COOLING" in (capabilities or []):
+        modes.append(HVACMode.COOL)
+    return modes
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: OpenMoticsCloudConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up Lights for OpenMotics Controller."""
+    """Set up climate entities for OpenMotics Controller."""
+    coordinator = entry.runtime_data.coordinator
+    # Units are matched to groups by id; keep the collection index, which
+    # _refresh_device uses to re-fetch the current device object.
+    units_by_id = {
+        unit.idx: (index, unit)
+        for index, unit in enumerate(coordinator.data["thermostatunits"])
+    }
+
     tg_entities: list[ClimateEntity] = []
     tu_entities: list[ClimateEntity] = []
-
-    coordinator = entry.runtime_data.coordinator
-
-    for tg_index, om_thermostatgroup in enumerate(coordinator.data["thermostatgroups"]):
-        tu_entities = []
-        for tg_id in om_thermostatgroup.thermostat_ids:
-            for tu_index, om_thermostatunit in enumerate(
-                coordinator.data["thermostatunits"],
-            ):
-                # Even if the id is in the list, if the name is not set, don't add it.
-                if (
-                    om_thermostatunit.name is None
-                    or not om_thermostatunit.name
-                    or om_thermostatunit.name == NOT_IN_USE
-                ):
-                    continue
-
-                if tg_id == om_thermostatunit.idx:
-                    tu_entities.append(
-                        OpenMoticsThermostatUnit(
-                            coordinator,
-                            tu_index,
-                            om_thermostatunit,
-                            om_thermostatgroup,
-                        ),
-                    )
-        if tu_entities:
-            if om_thermostatgroup.name is None or not om_thermostatgroup.name:
-                # If name is empty but there thermostatunits, generate a name
-                om_thermostatgroup.name = f"Thermostatgroup-{tg_index}"
-
-            tg_entities.append(
-                OpenMoticsThermostatGroup(
-                    coordinator,
-                    tg_index,
-                    om_thermostatgroup,
-                ),
+    for tg_index, om_thermostatgroup in enumerate(
+        coordinator.data["thermostatgroups"],
+    ):
+        group_units = []
+        for tg_id in om_thermostatgroup.thermostat_ids or []:
+            match = units_by_id.get(tg_id)
+            if match is None:
+                continue
+            tu_index, om_thermostatunit = match
+            # Even if the id is in the list, if the name is not set, don't add it.
+            if not om_thermostatunit.name or om_thermostatunit.name == NOT_IN_USE:
+                continue
+            group_units.append((tu_index, om_thermostatunit))
+        if not group_units:
+            continue
+        if not om_thermostatgroup.name:
+            # If name is empty but there are thermostat units, generate a name.
+            om_thermostatgroup.name = f"Thermostatgroup-{tg_index}"
+        tg_entities.append(
+            OpenMoticsThermostatGroup(coordinator, tg_index, om_thermostatgroup),
+        )
+        tu_entities.extend(
+            OpenMoticsThermostatUnit(
+                coordinator,
+                tu_index,
+                om_thermostatunit,
+                om_thermostatgroup,
             )
+            for tu_index, om_thermostatunit in group_units
+        )
 
-    if not tg_entities and not tu_entities:
+    if not tg_entities:
         _LOGGER.info("No OpenMotics Thermostats added")
         return
 
-    async_add_entities(tg_entities)
-    async_add_entities(tu_entities)
+    async_add_entities(tg_entities + tu_entities)
 
 
 class OpenMoticsThermostatGroup(OpenMoticsEntity, ClimateEntity):
@@ -118,7 +121,6 @@ class OpenMoticsThermostatGroup(OpenMoticsEntity, ClimateEntity):
     coordinator: OpenMoticsCloudDataUpdateCoordinator
 
     _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
-    # _attr_supported_features = ClimateEntityFeature.HVAC_MODE
 
     def __init__(
         self,
@@ -128,12 +130,7 @@ class OpenMoticsThermostatGroup(OpenMoticsEntity, ClimateEntity):
     ) -> None:
         """Initialize the thermostat group."""
         super().__init__(coordinator, index, om_thermostatgroup, "climate")
-
-        self._attr_hvac_modes = [HVACMode.OFF]
-        if "HEATING" in om_thermostatgroup.capabilities:
-            self._attr_hvac_modes.append(HVACMode.HEAT)
-        if "COOLING" in om_thermostatgroup.capabilities:
-            self._attr_hvac_modes.append(HVACMode.COOL)
+        self._attr_hvac_modes = _hvac_modes(om_thermostatgroup.capabilities)
 
     @property
     def hvac_mode(self) -> HVACMode:
@@ -154,6 +151,7 @@ class OpenMoticsThermostatUnit(OpenMoticsEntity, ClimateEntity):
     _attr_supported_features: ClimateEntityFeature = (
         ClimateEntityFeature.PRESET_MODE | ClimateEntityFeature.TARGET_TEMPERATURE
     )
+    _attr_preset_modes = list(PRESET_MODES_TO_OM)
 
     # OpenMotics thermostats go from 6 to 32 degrees
     _attr_min_temp = 6.0
@@ -168,23 +166,13 @@ class OpenMoticsThermostatUnit(OpenMoticsEntity, ClimateEntity):
     ) -> None:
         """Initialize the thermostat unit."""
         super().__init__(coordinator, index, om_thermostat, "climate")
-
-        self._attr_hvac_modes = [HVACMode.OFF]
-        if "HEATING" in om_thermostatgroup.capabilities:
-            self._attr_hvac_modes.append(HVACMode.HEAT)
-        if "COOLING" in om_thermostatgroup.capabilities:
-            self._attr_hvac_modes.append(HVACMode.COOL)
-
-        # Preset modes
-        self._attr_preset_modes = list(PRESET_MODES_TO_OM.keys())
+        self._attr_hvac_modes = _hvac_modes(om_thermostatgroup.capabilities)
 
     @property
     def hvac_mode(self) -> HVACMode:
         """Return hvac operation ie. heat, cool mode."""
         device = self._refresh_device("thermostatunits")
-        if device is None or device.status is None:
-            return HVACMode.OFF
-        if device.status.state == "OFF":
+        if device is None or device.status is None or device.status.state == "OFF":
             return HVACMode.OFF
         return OM_TO_HVAC_MODES.get(device.status.mode, HVACMode.OFF)
 
@@ -195,18 +183,12 @@ class OpenMoticsThermostatUnit(OpenMoticsEntity, ClimateEntity):
             self.device_id,
             hvac_mode,
         )
-        if hvac_mode == HVACMode.OFF:
-            result = await self.coordinator.omclient.set_thermostat_state(
-                self.device_id,
-                "OFF",  # value
-            )
-        else:
-            # heating/cooling is set on Thermostatgroup level, here we can only
-            # turn it on/off
-            result = await self.coordinator.omclient.set_thermostat_state(
-                self.device_id,
-                "ON",  # value
-            )
+        # Heating/cooling is set on the thermostat group level; a unit can
+        # only be switched on or off.
+        result = await self.coordinator.omclient.set_thermostat_state(
+            self.device_id,
+            "OFF" if hvac_mode == HVACMode.OFF else "ON",
+        )
         await self._update_state_from_result(result, hvac_mode=hvac_mode)
 
     @property
@@ -240,7 +222,7 @@ class OpenMoticsThermostatUnit(OpenMoticsEntity, ClimateEntity):
         )
         result = await self.coordinator.omclient.set_thermostat_temperature(
             self.device_id,
-            temperature,  # value
+            temperature,
         )
         await self._update_state_from_result(result, setpoint=temperature)
 
@@ -280,25 +262,18 @@ class OpenMoticsThermostatUnit(OpenMoticsEntity, ClimateEntity):
         *,
         setpoint: float | None = None,
         om_preset_mode: str | None = None,
-        hvac_mode: str | None = None,
+        hvac_mode: HVACMode | None = None,
     ) -> None:
-        if not self._result_ok(result):
-            _LOGGER.debug("Invalid result, refreshing all")
-            await self.coordinator.async_refresh()
-            return
-        device = self._refresh_device("thermostatunits")
-        if device is None or device.status is None:
-            _LOGGER.debug("Invalid result, refreshing all")
-            await self.coordinator.async_refresh()
-            return
-        if setpoint is not None:
-            device.status.current_setpoint = setpoint
-        if om_preset_mode is not None:
-            device.status.active_preset = om_preset_mode
-        if hvac_mode is not None:
-            if hvac_mode == HVACMode.OFF:
-                device.status.state = "OFF"
-            else:
-                device.status.state = "ON"
-                # device.status.mode = PRESET_MODES_INVERTED[preset_mode]
-        self.async_write_ha_state()
+        if self._result_ok(result):
+            device = self._refresh_device("thermostatunits")
+            if device is not None and device.status is not None:
+                if setpoint is not None:
+                    device.status.current_setpoint = setpoint
+                if om_preset_mode is not None:
+                    device.status.active_preset = om_preset_mode
+                if hvac_mode is not None:
+                    device.status.state = "OFF" if hvac_mode == HVACMode.OFF else "ON"
+                self.async_write_ha_state()
+                return
+        _LOGGER.debug("Invalid result, refreshing all")
+        await self.coordinator.async_refresh()

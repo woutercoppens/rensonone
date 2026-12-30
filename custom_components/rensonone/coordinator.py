@@ -67,83 +67,54 @@ class OpenMoticsCloudDataUpdateCoordinator(
         self._ws_client: OpenMoticsCloudWebSocket | None = None
         self._ws_task: asyncio.Task[None] | None = None
 
-        async def async_token_refresh() -> str:
-            await session.async_ensure_token_valid()
-            return session.token["access_token"]
-
-        self._token_provider = async_token_refresh
-
         self._omclient = OpenMoticsCloud(
             token=session.token["access_token"],
             session=async_get_clientsession(hass),
-            token_refresh_method=async_token_refresh,
+            token_refresh_method=self._async_token_refresh,
             installation_id=self._install_id,
         )
 
-    async def _async_update_data(self) -> dict[str, list[Any]]:
-        """Fetch data from API endpoint.
+    async def _async_token_refresh(self) -> str:
+        """Refresh the OAuth2 token and return the new access token."""
+        await self.session.async_ensure_token_valid()
+        return self.session.token["access_token"]
 
-        This is the place to pre-process the data to lookup tables
-        so entities can quickly look up their data.
-        """
+    async def _async_update_data(self) -> dict[str, list[Any]]:
+        """Fetch all collections from the cloud API."""
+        fetchers = [
+            ("outputs", self._omclient.get_outputs),
+            ("lights", self._omclient.get_lights),
+            ("groupactions", self._omclient.get_groupactions),
+            ("shutters", self._omclient.get_shutters),
+            ("sensors", self._omclient.get_sensors),
+            ("thermostatgroups", self._omclient.get_thermostat_groups),
+            ("thermostatunits", self._omclient.get_thermostat_units),
+        ]
         try:
-            (
-                my_outputs,
-                my_lights,
-                my_groupactions,
-                my_shutters,
-                my_sensors,
-                my_thermostatgroups,
-                my_thermostatunits,
-            ) = await asyncio.gather(
-                self._omclient.get_outputs(),
-                self._omclient.get_lights(),
-                self._omclient.get_groupactions(),
-                self._omclient.get_shutters(),
-                self._omclient.get_sensors(),
-                self._omclient.get_thermostat_groups(),
-                self._omclient.get_thermostat_units(),
-            )
+            results = await asyncio.gather(*(fetch() for _, fetch in fetchers))
         except (OpenMoticsConnectionTimeoutError, OpenMoticsConnectionError) as err:
-            raise UpdateFailed(
-                translation_domain=DOMAIN,
-                translation_key="update_failed",
-                translation_placeholders={"error": repr(err)},
-            ) from err
+            raise self._update_failed(key="update_failed", err=err) from err
         except OpenMoticsConnectionSslError as err:
-            raise UpdateFailed(
-                translation_domain=DOMAIN,
-                translation_key="ssl_failed",
-                translation_placeholders={"error": repr(err)},
-            ) from err
+            raise self._update_failed(key="ssl_failed", err=err) from err
         # Expired credentials are refreshed automatically on the next
         # request, so surface them as an update failure instead of
         # ConfigEntryAuthFailed (which would disable the entry).
         # See https://developers.home-assistant.io/docs/integration_setup_failures#handling-expired-credentials
         except AuthenticationError as err:
-            raise UpdateFailed(
-                translation_domain=DOMAIN,
-                translation_key="cannot_authenticate",
-                translation_placeholders={"error": repr(err)},
-            ) from err
+            raise self._update_failed(key="cannot_authenticate", err=err) from err
         except Exception as err:
             _LOGGER.exception("Unexpected error during _async_update_data")
-            raise UpdateFailed(
-                translation_domain=DOMAIN,
-                translation_key="exception_occurred",
-                translation_placeholders={"error": repr(err)},
-            ) from err
+            raise self._update_failed(key="exception_occurred", err=err) from err
+        return dict(zip((key for key, _ in fetchers), results, strict=True))
 
-        # Store data in a way Home Assistant can easily consume it
-        return {
-            "outputs": my_outputs,
-            "lights": my_lights,
-            "groupactions": my_groupactions,
-            "shutters": my_shutters,
-            "sensors": my_sensors,
-            "thermostatgroups": my_thermostatgroups,
-            "thermostatunits": my_thermostatunits,
-        }
+    @staticmethod
+    def _update_failed(key: str, err: Exception) -> UpdateFailed:
+        """Build an UpdateFailed carrying the given translation key."""
+        return UpdateFailed(
+            translation_domain=DOMAIN,
+            translation_key=key,
+            translation_placeholders={"error": repr(err)},
+        )
 
     @property
     def omclient(self) -> OpenMoticsCloud:
@@ -161,7 +132,7 @@ class OpenMoticsCloudDataUpdateCoordinator(
             return
         self._ws_client = OpenMoticsCloudWebSocket(
             session=async_get_clientsession(self.hass),
-            token_provider=self._token_provider,
+            token_provider=self._async_token_refresh,
             installation_id=self._install_id,
             on_message=self._handle_websocket_message,
         )
@@ -192,20 +163,22 @@ class OpenMoticsCloudDataUpdateCoordinator(
         if parsed is None:
             return
         event_type, collection, data, device_id = parsed
-        for device in self.data.get(collection, []):
-            if device.idx != device_id:
-                continue
-            if self._apply_ws_update(device, event_type, data):
-                _LOGGER.debug(
-                    "Applied WS event %s for device %s",
-                    event_type,
-                    device_id,
-                )
-                self.async_set_updated_data(self.data)
-            else:
-                _LOGGER.info("WS message without a usable status: %s", message)
+        device = next(
+            (d for d in self.data.get(collection, []) if d.idx == device_id),
+            None,
+        )
+        if device is None:
+            _LOGGER.info("WS event for unknown device %s: %s", device_id, message)
             return
-        _LOGGER.info("WS event for unknown device %s: %s", device_id, message)
+        if self._apply_ws_update(device, event_type, data):
+            _LOGGER.debug(
+                "Applied WS event %s for device %s",
+                event_type,
+                device_id,
+            )
+            self.async_set_updated_data(self.data)
+        else:
+            _LOGGER.info("WS message without a usable status: %s", message)
 
     def _parse_ws_event(
         self,
@@ -241,20 +214,21 @@ class OpenMoticsCloudDataUpdateCoordinator(
         data: dict[str, Any],
     ) -> bool:
         """Apply a pushed status/value to a device. Return True if applied."""
-        if isinstance(data.get("status"), dict) and device.status is not None:
-            for key, value in data["status"].items():
+        if device.status is None:
+            return False
+        status = data.get("status")
+        if isinstance(status, dict):
+            for key, value in status.items():
                 if hasattr(device.status, key):
                     setattr(device.status, key, value)
             return True
         if (
             event_type == "SENSOR_CHANGE"
             and isinstance(data.get("value"), (int, float))
-            and getattr(device, "physical_quantity", None)
-            and device.status is not None
+            and (quantity := getattr(device, "physical_quantity", None))
+            and hasattr(device.status, quantity.lower())
         ):
             # Local-gateway shape: a bare value for the sensor's quantity.
-            attr = device.physical_quantity.lower()
-            if hasattr(device.status, attr):
-                setattr(device.status, attr, data["value"])
-                return True
+            setattr(device.status, quantity.lower(), data["value"])
+            return True
         return False
